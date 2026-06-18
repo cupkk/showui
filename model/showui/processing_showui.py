@@ -69,6 +69,8 @@ class ShowUIProcessor(ProcessorMixin):
         self.video_token = "<|video_pad|>" if not hasattr(tokenizer, "video_token") else tokenizer.video_token
         super().__init__(image_processor, tokenizer, chat_template=chat_template)
         # inherited from Qwen2-VL.        
+        # from_pretrained 先构造 Qwen2-VL image_processor；这里用其配置重新包成 ShowUIImageProcessor，
+        # 这样既兼容 Qwen2-VL 权重格式，又能返回 ShowUI 需要的 patch_assign。
         self.image_processor = ShowUIImageProcessor(**vars(image_processor))
         ### ShowUI preprocessor options
         # Screenshot -> Graph
@@ -128,7 +130,8 @@ class ShowUIProcessor(ProcessorMixin):
             - **image_grid_thw** -- List of image 3D grid in LLM. Returned when `images` is not `None`.
             - **video_grid_thw** -- List of video 3D grid in LLM. Returned when `videos` is not `None`.
         """
-        # Enable ui graph or not
+        # 训练和推理可以分别决定是否启用 UI graph：
+        # 论文中常见做法是训练启用以增强效率/鲁棒性，推理可按实验开关控制。
         if training:
             uigraph_use = self.uigraph_train
         else:
@@ -168,6 +171,8 @@ class ShowUIProcessor(ProcessorMixin):
             index = 0
             for i in range(len(text)):
                 while self.image_token in text[i]:
+                    # Qwen2-VL 的 chat template 里只有一个 <|image_pad|> 占位符。
+                    # 真实进入 LLM 时，它必须展开成与视觉特征数一致的多个 image token。
                     text[i] = text[i].replace(
                         self.image_token, "<|placeholder|>" * (image_grid_thw[index].prod() // merge_length), 1
                     )
@@ -187,7 +192,7 @@ class ShowUIProcessor(ProcessorMixin):
 
         text_inputs = self.tokenizer(text, **output_kwargs["text_kwargs"])
 
-        # ui graph
+        # ui graph: 将 image processor 给出的 patch_assign 对齐到 input_ids 的视觉 token 位置。
         num_img = len(image_inputs['patch_assign_len'])
         cur_img_idx = 0
         pre_start = 0
@@ -198,11 +203,14 @@ class ShowUIProcessor(ProcessorMixin):
             # assume here is 1 x L
             if text_inputs['input_ids'][0, i] == 151652:   # <|vision_start|> in Qwen2VL vocabulary
                 cur_img_len = image_inputs['image_grid_thw'][cur_img_idx].prod() // merge_length
+                # vision_start 后面连续 cur_img_len 个 <|image_pad|> token。
+                # patch_pos 在这些位置写入 component id，文本 token 保持 -1。
                 text_inputs['patch_pos'][0, i+1: i+1+cur_img_len] = image_inputs['patch_assign'][pre_start: pre_start+cur_img_len]
                 cur_img_idx += 1
                 pre_start += cur_img_len
         
         if self.uimask_pre:
+            # 预先生成 select_mask 可以避免每个 decoder layer 重复计算保留 token。
             text_inputs['select_mask'] = get_select_mask(text_inputs['patch_pos'][0], 
                                                         skip_ratio=self.uimask_ratio, 
                                                         rand=(training and self.uimask_rand)).unsqueeze(0)

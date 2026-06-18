@@ -23,6 +23,16 @@ dataset_mapping = {
 }
 
 class GroundingDataset(torch.utils.data.Dataset):
+    """
+    通用 GUI grounding 数据集。
+
+    输入样本通常是一张截图和若干 UI 元素标注，每个元素有 instruction、bbox、point。
+    训练时会随机选择一种 I/O 形式：
+    - text2point: 给元素描述，预测点击点。
+    - text2bbox: 给元素描述，预测 bbox。
+    - point2text / bbox2text: 给坐标，反向预测元素文字。
+    ShowUI 主任务最常用的是 text2point，也就是面试中最容易解释的 GUI grounding。
+    """
     def __init__(
         self,
         dataset_dir,
@@ -76,6 +86,8 @@ class GroundingDataset(torch.utils.data.Dataset):
                 idx = random.randint(0, len(self.json_data) - 1)
 
     def random_crop_metadata(self, img, metadata, scale_range=(0.5, 1.0)):
+        # 数据增强：随机裁剪或 pad 截图，并同步更新落在裁剪区域内的元素 bbox/point。
+        # 如果裁剪后没有完整保留任何元素，则回退到原图，避免产生空监督信号。
         original_width, original_height = metadata['img_size']
         img_copy = img.copy()
         
@@ -157,6 +169,7 @@ class GroundingDataset(torch.utils.data.Dataset):
         sample_io = np.random.choice(len(self.sample_prob), p=self.sample_prob)
 
         # prepare for multi-turn streaming
+        # num_turn > 1 时，同一张截图可以连续问多个元素，形成多轮 grounding 样本。
         element_list = item['element']
         k = min(self.num_turn, len(element_list))
         assert k > 0
@@ -176,7 +189,9 @@ class GroundingDataset(torch.utils.data.Dataset):
             img_dict = {'type': 'image', 'min_pixels': self.min_pixels, 'max_pixels': self.max_pixels}
             source = grounding_to_qwen(element_name, img_dict, sample_io, self.shuffle_image_token, self.xy_int, self.uniform_prompt)
             prompt = self.processor.tokenizer.apply_chat_template(source, tokenize=False, add_generation_prompt=True)
+            # processor 输出 prompt token、视觉 patch，以及 ShowUI 额外的 patch_pos/select_mask。
             data_dict_q = self.processor(text=prompt, images=image_list, return_tensors="pt", training=not self.inference)
+            # 只把答案 token 作为 labels；prompt 部分置为 -100，不参与 loss。
             data_dict_qa, answer = batch_add_answer(data_dict_q, answer_xy, self.processor)
             
         else:
@@ -216,6 +231,8 @@ class GroundingDataset(torch.utils.data.Dataset):
         # Prepare elements for ShowUI
         for key in ['select_mask', 'patch_pos', 'patch_assign', 'patch_assign_len']:
             if key in data_dict_q:
+                # 这些字段是 UI-guided token selection 的桥梁：
+                # 数据集不理解其细节，只负责从 processor 透传给模型。
                 data_dict[key] = data_dict_q[key]
 
         return (

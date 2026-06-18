@@ -36,6 +36,8 @@ _SPLIT_MAP = {
 }
 
 def get_answer(step):
+    # 把 GUIAct 原始动作规范化为 ShowUI 训练使用的动作字典。
+    # 统一格式便于把 web/phone 等不同平台都变成同一个语言建模目标。
     action = step['action_type'].upper()
     action_value = step['action_value']
     action_point = step['point']
@@ -77,6 +79,15 @@ def get_history(sample, num_history):
     return '; '.join(action_history)
 
 class NavigationDataset(torch.utils.data.Dataset):
+    """
+    通用 GUI navigation 数据集。
+
+    与 grounding 的区别：
+    - grounding 只定位一个 UI 元素；
+    - navigation 要根据任务、当前截图、历史动作，预测下一步动作。
+    输出通常是 {'action': ..., 'value': ..., 'position': ...}，可以被外部 agent
+    转成点击、输入、滚动等真实操作。
+    """
     def __init__(
         self,
         dataset_dir,
@@ -151,6 +162,8 @@ class NavigationDataset(torch.utils.data.Dataset):
         return image_list
 
     def get_history_qwen(self, image_list, sample, num_history, interleaved_history='tttt', decay_factor=1):
+        # 历史轨迹可以只用文本动作(tttt)、只用历史截图(vvvv)，或图像/文本交错(vtvt)。
+        # 这是 GUI agent 面试里常被问的“多步任务如何利用历史状态”。
         curr_image = image_list[-1]
         curr_dict = [{'type': 'image', 'image': curr_image, 'min_pixels': self.min_pixels, 'max_pixels': self.max_pixels}]
         if num_history == 0 or sample['step_history'] == []:
@@ -235,6 +248,7 @@ class NavigationDataset(torch.utils.data.Dataset):
 
         prompt = self.processor.apply_chat_template(source, tokenize=False, add_generation_prompt=True)
         image_inputs, video_inputs = process_vision_info(source)
+        # process_vision_info 会从 chat message 中抽出图片路径/PIL 图像，processor 再转成视觉 token。
         data_dict_q = self.processor(text=[prompt], images=image_inputs, videos=video_inputs, return_tensors="pt",
                                 training=not self.inference)
 
@@ -274,6 +288,7 @@ class NavigationDataset(torch.utils.data.Dataset):
         # Prepare elements for ShowUI
         for key in ['select_mask', 'patch_pos', 'patch_assign', 'patch_assign_len']:
             if key in data_dict_q:
+                # 如果使用 ShowUIProcessor，这里会带上 UI graph 对应的 token selection 信息。
                 data_dict[key] = data_dict_q[key]
 
         return (

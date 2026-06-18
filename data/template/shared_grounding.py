@@ -90,6 +90,11 @@ _USER_list = [_USER_a, _USER_b, _USER_c]
 def grounding_to_qwen(element_name, image, sample_io=0, user_prompt_random=True, xy_int=False, uniform_prompt=False):
     """
     sample_io: {0: text2point, 1: text2bbox, 2: point2text, 3: bbox2text}
+
+    中文说明：
+    这个函数把 grounding 样本转成 Qwen2-VL 的 messages 格式。
+    它只负责组织 prompt，不做 tokenization；真正的 tokenizer/vision processor
+    在 dataset 里调用 processor 时执行。
     """
     transformed_data = []
     user_content = []
@@ -102,6 +107,7 @@ def grounding_to_qwen(element_name, image, sample_io=0, user_prompt_random=True,
     
     # align w. screenspot
     if uniform_prompt:
+        # 评测通常希望 prompt 稳定，因此可以固定成与 ScreenSpot 对齐的一种说法。
         system_prompt = _SYSTEM_text2pos[1]
 
     if sample_io in [0, 2]:

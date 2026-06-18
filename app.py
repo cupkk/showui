@@ -15,6 +15,7 @@ from huggingface_hub import hf_hub_download, list_repo_files
 
 # Define constants
 DESCRIPTION = "[ShowUI Demo](https://huggingface.co/showlab/ShowUI-2B)"
+# Grounding 任务的系统提示：输入截图和文字描述，让模型输出对应 UI 元素的相对点击坐标。
 _SYSTEM = "Based on the screenshot of the page, I give a text description and you give its corresponding location. The coordinate represents a clickable location [x, y] for an element, which is a relative coordinate on the screenshot, scaled from 0 to 1."
 MIN_PIXELS = 256 * 28 * 28
 MAX_PIXELS = 1344 * 28 * 28
@@ -30,6 +31,8 @@ os.makedirs(destination_folder, exist_ok=True)
 files = list_repo_files(repo_id=model_repo)
 
 # Download each file to the destination folder
+# 这个 demo 启动时会把 Hugging Face 上的 ShowUI-2B 权重下载到本地 showui-2b。
+# 如果只是理解代码，不一定要执行 app.py；真正运行会占用磁盘和显存/内存。
 for file in files:
     file_path = hf_hub_download(repo_id=model_repo, filename=file, local_dir=destination_folder)
     print(f"Downloaded {file} to {file_path}")
@@ -42,6 +45,8 @@ model = Qwen2VLForConditionalGeneration.from_pretrained(
 )
 
 # Load the processor
+# 注意这里使用 Qwen2-VL 的 AutoProcessor。ShowUI-2B 本质上是在 Qwen2-VL
+# 格式上训练的 GUI grounding/navigation 模型，输入仍然走 Qwen2-VL 的 chat template。
 processor = AutoProcessor.from_pretrained("Qwen/Qwen2-VL-2B-Instruct", min_pixels=MIN_PIXELS, max_pixels=MAX_PIXELS)
 
 # Helper functions
@@ -53,6 +58,7 @@ def draw_point(image_input, point=None, radius=5):
         image = Image.fromarray(np.uint8(image_input))
 
     if point:
+        # 模型输出为 [0, 1] 范围的相对坐标；可视化时转回图像像素坐标。
         x, y = point[0] * image.width, point[1] * image.height
         ImageDraw.Draw(image).ellipse((x - radius, y - radius, x + radius, y + radius), fill='red')
     return image
@@ -72,6 +78,9 @@ def run_showui(image, query):
     """Main function for inference."""
     image_path = array_to_image_path(image)
 
+    # 构造 Qwen2-VL 多模态消息：系统 grounding 提示 + 截图 + 用户查询文本。
+    # processor.apply_chat_template 会把它变成带 <|vision_start|><|image_pad|><|vision_end|>
+    # 等特殊 token 的纯文本 prompt。
     messages = [
         {
             "role": "user",
@@ -87,6 +96,7 @@ def run_showui(image, query):
 
     global model
 
+    # Spaces 的 @spaces.GPU 会在有 GPU 的环境中执行；本地 CPU 运行会非常慢。
     model = model.to("cuda")
     
     text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
@@ -101,6 +111,7 @@ def run_showui(image, query):
     inputs = inputs.to("cuda")
 
     # Generate output
+    # 生成阶段只让模型续写答案部分，因此后面会裁掉 prompt 对应的 input_ids。
     generated_ids = model.generate(**inputs, max_new_tokens=128)
     generated_ids_trimmed = [
         out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)
@@ -110,6 +121,7 @@ def run_showui(image, query):
     )[0]
 
     # Parse the output into coordinates
+    # 论文/训练中约束模型输出 Python list 形式的坐标字符串，因此这里用 ast.literal_eval 解析。
     click_xy = ast.literal_eval(output_text)
 
     # Draw the point on the image

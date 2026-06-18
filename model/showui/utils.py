@@ -2,7 +2,19 @@ import pdb
 import torch
 
 def get_select_mask(tensor, skip_ratio=0, rand=False):
-    # Use tensor operations for efficiency
+    """
+    根据 UI component 编号生成 token 保留掩码。
+
+    tensor: 一维序列，长度等于完整 token 序列长度。
+        -1 表示文本 token 或非视觉 token，必须全部保留。
+        0/1/2/... 表示视觉 token 所属的 UI component。
+    skip_ratio: 每个 component 内跳过多少比例的视觉 token。
+    rand: True 时随机保留；False 时均匀抽样保留。
+
+    直观理解：
+    同一个按钮/区域可能对应多个视觉 patch。ShowUI 不希望每层都计算所有 patch，
+    而是每个 UI component 至少保留一个代表 token，从而降低视觉 token 冗余。
+    """
     retain_mask = (tensor == -1).clone()
     unique_vals, counts = torch.unique(tensor, return_counts=True)
 

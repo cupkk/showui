@@ -100,6 +100,8 @@ def make_batched_videos(videos) -> List[VideoInput]:
 
 # Implement Union-Find operator for constructing ui patches
 class UnionFind:
+    # 并查集用于把相邻且外观相似的视觉 patch 合并成同一个 UI component。
+    # 这里的 component 不是检测器预测出来的语义框，而是基于 patch 差异阈值构造的连通区域。
     def __init__(self, size):
         self.parent = np.arange(size)
 
@@ -214,6 +216,7 @@ class ShowUIImageProcessor(BaseImageProcessor):
         self.do_convert_rgb = do_convert_rgb
 
     def rerank_values(self, arr):
+        # 将任意 component id 重新编号为 0,1,2,...，便于后续统计每个 component 的 token 数。
         mapping = {}
         new_arr = np.empty_like(arr)
         next_value = 0
@@ -230,13 +233,16 @@ class ShowUIImageProcessor(BaseImageProcessor):
                         grid_h_half, grid_w_half, 
                         uigraph_threshold,
                         channel):
+        # Qwen2-VL 在送入 LLM 前会把 spatial_merge_size x spatial_merge_size 个 patch 合并。
+        # ShowUI 的 UI graph 也在这个合并后的网格上构建，所以这里使用 grid_h_half/grid_w_half。
         num_patches = grid_t * grid_h_half * grid_w_half
         uf = UnionFind(num_patches)
         
         def idx(t, i, j):
             return t * grid_h_half * grid_w_half + i * grid_w_half + j
 
-        # Compare adjacent patches based on the threshold
+        # 只比较右邻居和下邻居即可覆盖 4-neighbor 连通性。
+        # 如果两个相邻 patch 的 L2 差异低于阈值，就认为它们属于同一 UI 区域。
         for t in range(grid_t):
             for i in range(grid_h_half):
                 for j in range(grid_w_half):
@@ -259,6 +265,7 @@ class ShowUIImageProcessor(BaseImageProcessor):
                         if diff < uigraph_threshold:
                             uf.union(current_idx, idx(t, i + 1, j))
 
+        # uigraph_assign 的形状是 (T, H', W')，每个位置存储其 UI component id。
         uigraph_assign_flat = np.array([uf.find(x) for x in range(num_patches)])
         le = LabelEncoder()
         uigraph_assign_flat = le.fit_transform(uigraph_assign_flat)
@@ -391,6 +398,9 @@ class ShowUIImageProcessor(BaseImageProcessor):
             processed_images.append(image)
             processed_resize.append((resized_height, resized_width))
 
+        # 下面这段与 Qwen2-VL 原始 image processor 一致：
+        # 把图像切成 temporal_patch_size x patch_size x patch_size 的视觉 patch，
+        # flatten_patches 最终送给 vision encoder。
         patches = np.array(processed_images)
         if data_format == ChannelDimension.LAST:
             patches = patches.transpose(0, 3, 1, 2)
@@ -400,7 +410,7 @@ class ShowUIImageProcessor(BaseImageProcessor):
         grid_t = patches.shape[0] // self.temporal_patch_size
         grid_h, grid_w = resized_height // self.patch_size, resized_width // self.patch_size
 
-        # default grid as init. ui graph
+        # 默认不启用 UI graph 时，每个合并后的视觉格子就是独立 component。
         grid_h_half = grid_h // self.merge_size
         grid_w_half = grid_w // self.merge_size
         uigraph_assign = np.arange(grid_t * grid_h_half * grid_w_half).reshape((grid_t, grid_h_half, grid_w_half))
@@ -418,7 +428,7 @@ class ShowUIImageProcessor(BaseImageProcessor):
         )
         patches = patches.transpose(0, 3, 6, 4, 7, 2, 1, 5, 8)
 
-        # showui's ui graph construction
+        # ShowUI 的核心预处理增量：基于截图 patch 相似度构建 UI graph。
         if uigraph_use:
             uigraph_assign = self._build_uigraph(patches=patches,
                                                 grid_t=grid_t, grid_h=grid_h, grid_w=grid_w,
@@ -574,11 +584,12 @@ class ShowUIImageProcessor(BaseImageProcessor):
                         _, H, W = uigraph_assign.shape
                         uigraph_assign = np.random.randint(0, C + 1, size=(1, H, W))
 
-                # flat 2d graph to 1d
+                # 将二维 UI graph 拉平成与视觉 token 顺序一致的一维 component id。
                 uigraph_assign_1d = uigraph_assign.flatten()
                 uigraph_assign_1d = self.rerank_values(uigraph_assign_1d)
                 uigraph_assign_len = len(np.unique(uigraph_assign_1d))
                 
+                # 多图输入时，不同图片的 component id 需要错开，否则会被误认为同一 component。
                 uigraph_assign_1d += sum(patch_assign_len)    # shared component idx to distinguish different images
                 patch_assign_shared.extend(uigraph_assign_1d)
                 patch_assign_sep.extend(uigraph_assign_1d)

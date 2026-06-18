@@ -31,6 +31,8 @@ from data.data_utils import AverageMeter, ProgressMeter, Summary, dict_to_cuda
 from utils.utils import save_args_to_json, create_log_dir
 
 def env_init(distributed=True):
+    # 兼容 deepspeed/torchrun/OpenMPI 三种环境变量风格。
+    # 单卡调试时没有 WORLD_SIZE，会直接返回，不初始化分布式。
     print("Init Env for Distributed Training")
     if distributed:
         if 'OMPI_COMM_WORLD_SIZE' in os.environ:
@@ -111,6 +113,7 @@ def parse_args(args):
     parser.add_argument("--record_sample", action="store_true", default=False)
     
     ### ShowUI Preprocessor
+    # min/max_visual_tokens 不是直接像素数，而是视觉 token 数；实际传给 processor 时会乘以 28*28。
     # 0. Common setups
     parser.add_argument("--min_visual_tokens", default=256, type=int)
     parser.add_argument("--max_visual_tokens", default=1280, type=int)
@@ -121,6 +124,7 @@ def parse_args(args):
     parser.add_argument("--uigraph_diff", default=1, type=int, help="Pixel difference used for constructing ui graph")
     parser.add_argument("--uigraph_rand", action="store_true", default=False, help="Enable random graph construction")
     # 2. Graph -> Mask 
+    # uimask_pre=True 时，select_mask 在 processor 阶段生成；否则模型层可按 patch_pos 临时生成。
     parser.add_argument("--uimask_pre", action="store_false", default=True, help="Prebuild patch selection mask in the preprocessor (not in model layers) for efficiency")
     parser.add_argument("--uimask_ratio", default=0.5, type=float, help="Specify the percentage of patch tokens to skip per component")
     parser.add_argument("--uimask_rand", action="store_true", default=False, help="Enable random token selection instead of uniform selection")
@@ -294,6 +298,7 @@ def main(args):
                                                         )
         
     CHAT_TEMPLATE = "{% set image_count = namespace(value=0) %}{% set video_count = namespace(value=0) %}{% for message in messages %}<|im_start|>{{ message['role'] }}\n{% if message['content'] is string %}{{ message['content'] }}<|im_end|>\n{% else %}{% for content in message['content'] %}{% if content['type'] == 'image' or 'image' in content or 'image_url' in content %}{% set image_count.value = image_count.value + 1 %}{% if add_vision_id %}Picture {{ image_count.value }}: {% endif %}<|vision_start|><|image_pad|><|vision_end|>{% elif content['type'] == 'video' or 'video' in content %}{% set video_count.value = video_count.value + 1 %}{% if add_vision_id %}Video {{ video_count.value }}: {% endif %}<|vision_start|><|video_pad|><|vision_end|>{% elif 'text' in content %}{{ content['text'] }}{% endif %}{% endfor %}<|im_end|>\n{% endif %}{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+    # 统一覆写 chat_template，确保 ShowUI/Qwen2VL/Qwen2.5VL 三类模型的数据格式一致。
     processor.chat_template = CHAT_TEMPLATE
     processor.tokenizer.chat_template = CHAT_TEMPLATE
 
@@ -325,6 +330,7 @@ def main(args):
 
         lm_qwen_layer = 28
         vis_qwen_layer = 32
+        # 例如 --lm_skip_layer='[1,28,1]' 表示 1 到 28 层都启用 ShowUI token selection。
         lm_skip_layer = parse_layer_type(args.lm_skip_layer, lm_qwen_layer)
         vis_skip_layer = parse_layer_type(args.vis_skip_layer, vis_qwen_layer)
 
@@ -387,6 +393,7 @@ def main(args):
         lora_dropout = args.lora_dropout
         exclude_module = ["visual"] if not args.tune_visual_encoder else []
         exclude_module += ["lm_head"] if args.freeze_lm_embed else exclude_module
+        # 默认只对语言模型中的 Linear 层挂 LoRA，视觉 encoder 通常冻结，节省显存。
         lora_target_modules = find_target_linear_names(model, lora_namespan_exclude=exclude_module)
 
         lora_config = LoraConfig(
@@ -440,6 +447,7 @@ def main(args):
             list_of_params_to_optimize.append(p)
 
     # Create dataset
+    # samples_per_epoch 决定 random_sample 模式下一轮“虚拟 epoch”的样本数。
     args.samples_per_epoch = args.batch_size    \
                     * args.grad_accumulation_steps  \
                     * args.steps_per_epoch  \

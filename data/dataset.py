@@ -15,6 +15,8 @@ from data.dset_shared_navigation import NavigationDataset
 from transformers import AutoProcessor
 
 def collate_fn(batch, processor=None):
+    # 每个 dataset.__getitem__ 返回 (data_dict, metadata)。
+    # data_dict 里是模型需要的张量，metadata 保留原始样本信息用于评测和可视化。
     batch_data_list = [x[0] for x in batch]
     input_ids, labels = tuple([instance[key] for instance in batch_data_list]
                               for key in ("input_ids", "labels"))
@@ -37,6 +39,8 @@ def collate_fn(batch, processor=None):
         image_sizes = None
     # vision
     elif len(batch_data_list[0]['pixel_values'].shape) == 2:
+        # Qwen2-VL/ShowUI 的 pixel_values 不是普通 BCHW 图像，而是已经切成视觉 patch 后的二维矩阵。
+        # image_grid_thw 记录每张图在视觉 encoder 中的 temporal/height/width 网格尺寸。
         pixel_values = [instance["pixel_values"] for instance in batch_data_list]
         pixel_values = torch.stack(pixel_values, dim=0)
         image_sizes = [instance["image_sizes"] for instance in batch_data_list]
@@ -54,11 +58,13 @@ def collate_fn(batch, processor=None):
 
     for key in ['patch_assign', 'patch_assign_len']:
         if key in batch_data_list[0]:
+            # ShowUI 额外字段：每个视觉 patch 属于哪个 UI component，以及每张图有多少 component。
             key_tmp = [instance[key] for instance in batch_data_list]
             key_tmp = torch.cat(key_tmp, dim=0)
             result[key] = key_tmp 
     for key, pad_val in zip(['patch_pos', 'select_mask'], [-1, True]):
         if key in batch_data_list[0]:
+            # patch_pos/select_mask 是按完整 token 序列对齐的，所以需要 pad 到 batch 内最大文本长度。
             key_tmp = [instance[key] for instance in batch_data_list]
             max_length = input_ids.size(1)
             padded_key = [torch.nn.functional.pad(pos, (0, max_length - pos.size(1)), value=pad_val) for pos in key_tmp]
@@ -101,6 +107,7 @@ class HybridDataset(torch.utils.data.Dataset):
 
         self.all_datasets = []
         for dataset, json_split in zip(self.dset_list, self.json_list):
+            # Grounding: 给出元素文字/坐标，学习输出坐标/文字。典型任务是 ScreenSpot。
             # Grounding SFT
             if dataset in ["showui-web","showui-desktop","amex"]:
                 self.all_datasets.append(
@@ -111,8 +118,9 @@ class HybridDataset(torch.utils.data.Dataset):
                         processor=processor,
                         inference=False,
                         args_dict=vars(args),
-                        )
+                    )
                 )
+            # Navigation: 给出任务、当前截图和历史动作，学习输出下一步动作字典。
             elif dataset in ["mind2web"]:
                 self.all_datasets.append(
                     Mind2WebDataset(
@@ -204,6 +212,7 @@ class HybridDataset(torch.utils.data.Dataset):
 
             # training with randomly sampling
             if self.random_sample and not self.record_sample:
+                # 多数据集混训时，先按 train_ratio 采一个数据集，再在该数据集里取样。
                 ind = np.random.choice(list(range(len(self.dset_list))), p=self.sample_rate)
                 data = self.all_datasets[ind]
 
@@ -212,6 +221,7 @@ class HybridDataset(torch.utils.data.Dataset):
 
             # training with randomly sampling but not repeatly
             elif self.random_sample and self.record_sample:
+                # record_sample 用于避免一个 epoch 内反复抽到同一个样本；抽完后刷新记录。
                 ind = np.random.choice(list(range(len(self.dset_list))), p=self.sample_rate)
                 data = self.all_datasets[ind]
                 unseen_indices = set(range(len(data))) - self.sample_recorder[ind]
@@ -225,6 +235,7 @@ class HybridDataset(torch.utils.data.Dataset):
 
             # training with all datasets concated once
             elif not self.random_sample:
+                # 非随机模式下把多个数据集当作简单 concat dataset。
                 if idx >= len(self):
                     raise IndexError
                 for data in self.all_datasets:

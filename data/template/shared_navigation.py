@@ -62,6 +62,11 @@ What is the next action?
 """
 
 def navigation_to_qwen(task, image, action_history, split, answer_dict=None, skip_readme=False):
+    # Navigation prompt 的核心由三部分组成：
+    # 1. 系统提示和 action space，限定可输出动作；
+    # 2. 当前任务 Task；
+    # 3. 历史动作/历史截图和当前截图。
+    # answer_dict 不在这里拼入 prompt，训练答案由 batch_add_answer 追加到 assistant 侧。
     transformed_data = []
     user_content = []
     if not skip_readme:

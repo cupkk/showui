@@ -813,6 +813,8 @@ class Qwen2VLDecoderLayer(nn.Module):
         self.layer_idx = layer_idx
         lm_skip_layer = getattr(config, "lm_skip_layer", None)
         if lm_skip_layer:
+            # lm_skip_layer 是一个长度等于 decoder 层数的 0/1 列表。
+            # 1 表示该层启用 UI-guided token selection，0 表示走普通 Qwen2-VL decoder。
             self.layer_skip = lm_skip_layer[layer_idx]
         else:
             self.layer_skip = 0
@@ -870,6 +872,7 @@ class Qwen2VLDecoderLayer(nn.Module):
                 into the model
         """
         if self.layer_skip == 0:
+            # 普通 decoder 层，完全保留所有 token。
             return self.navie_forward(
                 hidden_states,
                 attention_mask,
@@ -882,6 +885,7 @@ class Qwen2VLDecoderLayer(nn.Module):
                 **kwargs,
             )
         elif self.layer_skip == 1:
+            # ShowUI 增量：在该层只让 select_mask 选中的 token 参与 self-attention/MLP。
             return self.ui_guide_forward(
                 hidden_states,
                 attention_mask,
@@ -1018,6 +1022,8 @@ class Qwen2VLDecoderLayer(nn.Module):
                 retain_mask = get_select_mask(patch_pos[0], layer_skip_ratio, rand=(self.training and self.layer_skip_rand)).to(device)
             # retain_mask = get_select_mask(patch_pos[0], layer_skip_ratio, rand=(self.training and self.layer_skip_rand)).to(device)
 
+            # retain_mask 为 True 的 token 会进入本层计算；False 的 token 本层直接沿用输入 hidden_states。
+            # 文本 token 的 patch_pos 为 -1，在 get_select_mask 中会被强制保留。
             selected_hidden_states = hidden_states[:, retain_mask, :]
             adjusted_position_ids = position_ids[:, :, retain_mask]
             adjusted_cache_position = cache_position[retain_mask]
@@ -1047,6 +1053,7 @@ class Qwen2VLDecoderLayer(nn.Module):
                 processed_hidden_states[:, retain_mask] = block_outputs[0].flatten(0, 1)
                 present_key_value = block_outputs[1]
             else:
+                # 只把被选中的 token 位置更新为本层输出；未选中的视觉 token 直接跳过本层。
                 processed_hidden_states[:, retain_mask] = block_outputs[0]
 
             outputs = (processed_hidden_states,)
@@ -1580,6 +1587,8 @@ class ShowUIForConditionalGeneration(ShowUIPreTrainedModel, GenerationMixin):
 
     def __init__(self, config, **kwargs):
         super().__init__(config)
+        # from_pretrained 允许通过 kwargs 覆盖 token selection 配置。
+        # train.py 会把字符串形式的 --lm_skip_layer 解析成列表后传进来。
         if 'skip_rand' in kwargs:
             config.skip_rand = kwargs['skip_rand']
             config.vision_config.skip_rand = kwargs['skip_rand']
@@ -1847,6 +1856,8 @@ class ShowUIForConditionalGeneration(ShowUIPreTrainedModel, GenerationMixin):
         if inputs_embeds is None:
             inputs_embeds = self.model.embed_tokens(input_ids)
             if pixel_values is not None:
+                # 视觉 encoder 将 pixel_values patch 编码成 image_embeds，
+                # 再替换 input_ids 中 <|image_pad|> 对应位置的文本 embedding。
                 pixel_values = pixel_values.type(self.visual.get_dtype())
                 image_embeds = self.visual(pixel_values, grid_thw=image_grid_thw)
                 n_image_tokens = (input_ids == self.config.image_token_id).sum().item()
@@ -1915,6 +1926,7 @@ class ShowUIForConditionalGeneration(ShowUIPreTrainedModel, GenerationMixin):
             output_hidden_states=output_hidden_states,
             return_dict=return_dict,
             cache_position=cache_position,
+            # patch_pos/select_mask 只对 ShowUI decoder 有意义；普通 Qwen2-VL 不消费这两个参数。
             patch_pos=patch_pos,
             select_mask=select_mask,
         )
@@ -2007,9 +2019,11 @@ class ShowUIForConditionalGeneration(ShowUIPreTrainedModel, GenerationMixin):
             )
 
         if cache_position[0] == 0:
+            # 生成第一步是 prefill，会处理完整 prompt 和视觉 token，因此需要传入 UI selection 信息。
             patch_pos = kwargs.get("patch_pos", None)
             select_mask = kwargs.get("select_mask", None)
         else:
+            # 后续自回归解码每次只新增文本 token，没有新的视觉 token，不能继续套用原 prompt 的 mask。
             patch_pos = None
             select_mask = None
         

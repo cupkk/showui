@@ -49,6 +49,9 @@ def batch_add_answer(batch, answer, processor, add_eos=True):
     )['input_ids']
     input_ids = torch.cat([prompt_input_ids, answer_input_ids], dim=1)
     ignore_index = -100
+    # SFT 的关键：prompt 只是条件，不应该计算 loss。
+    # labels 中 prompt 部分置为 -100，PyTorch CrossEntropyLoss 会忽略这些位置；
+    # 只有 assistant 答案 token 参与训练，例如坐标 [0.49, 0.42] 或动作字典。
     labels = torch.cat(
         [
             torch.tensor([ignore_index] * len(prompt_input_ids[0])).unsqueeze(0),
@@ -86,6 +89,8 @@ def batch_add_answer_append(batch, answer, processor, add_eos=True,
     )
 
     # multi-turn.
+    # 多轮 grounding/navigation 会继续拼接 user 问题和 assistant 答案。
+    # 规则仍然相同：用户轮次 label=-100，assistant 轮次才计算 loss。
     append = answer
     for i, (element_i, answer_i) in enumerate(zip(append_element, append_answer)):
         if not isinstance(answer_i, str):

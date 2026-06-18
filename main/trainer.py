@@ -17,6 +17,8 @@ def train(
             wandb.watch(model, log="all", log_freq=10)
 
     """Main training loop."""
+    # 这些 AverageMeter 只负责统计训练过程中的耗时、长度和 loss。
+    # 面试时不要把它们理解成模型结构，它们只是日志监控工具。
     batch_time = AverageMeter("Batch time (s)", ":6.3f")
     iter_time = AverageMeter("Iter time (s)", ":6.3f")
     epoch_time = AverageMeter("Epoch time (h)", ":6.3f")
@@ -60,6 +62,8 @@ def train(
             input_dict = dict_to_cuda(input_dict)
 
             # incase of visual blind
+            # pixel_values 已经是 processor 切好的视觉 patch 特征输入，不是原始图片。
+            # 精度需要和模型训练设置一致，bf16/fp16 可显著降低显存占用。
             if input_dict["pixel_values"] is not None:
                 if args.precision == "fp16":
                     input_dict["pixel_values"] = input_dict["pixel_values"].half()
@@ -75,6 +79,8 @@ def train(
                 output_hidden_states=True
                 )
 
+            # ShowUI 相比普通语言模型多传了 image_grid_thw、patch_pos、select_mask 等字段。
+            # image_grid_thw 用于视觉 encoder 还原 patch 网格；patch_pos/select_mask 用于 UI-guided token selection。
             forward_dict.update(image_grid_thw=input_dict["image_sizes"]) if "image_sizes" in input_dict else None
             forward_dict.update(patch_assign=input_dict["patch_assign"]) if "patch_assign" in input_dict else None
             forward_dict.update(patch_assign_len=input_dict["patch_assign_len"]) if "patch_assign_len" in input_dict else None
@@ -86,6 +92,7 @@ def train(
             )
             loss = output_dict["loss"]
             losses.update(loss.item(), input_dict["input_ids"].size(0))
+            # DeepSpeed engine 接管 backward/step；这里不是普通的 loss.backward() + optimizer.step()。
             model.backward(loss)
             model.step()
 

@@ -30,6 +30,7 @@ def get_bbox(bbox, img_size, xy_int):
     weight, height = img_size
 
     # x1y1wh to x1y1x2y2
+    # ScreenSpot 标注里 bbox 是像素级 x,y,w,h；评测前先转成归一化 x1,y1,x2,y2。
     bbox = [x1, y1, x1 + w, y1 + h]
 
     # normalisation
@@ -42,6 +43,7 @@ def get_bbox(bbox, img_size, xy_int):
 def pointinbbox(pred_point, gt_bbox):
     # pred_point: [x, y] in [0, 1]
     # gt_bbox: [x1, y1, x2, y2] in [0, 1]
+    # Grounding 任务的核心指标：模型预测的点击点是否落在真实 UI 元素框内。
     if (gt_bbox[0] <= pred_point[0] <= gt_bbox[2]) and (gt_bbox[1] <= pred_point[1] <= gt_bbox[3]):
         return True
     else:
@@ -116,6 +118,7 @@ def validate_screenspot(val_loader, model_engine, processor, epoch, global_step,
         forward_dict.update(select_mask=input_dict["select_mask"]) if "select_mask" in input_dict else None
         
         try:
+            # 评测阶段直接调用 generate，让模型续写坐标字符串；随后裁掉 prompt 部分。
             generate_ids = model_engine.generate(**forward_dict, 
                                     max_new_tokens=128, 
                                     eos_token_id=processor.tokenizer.eos_token_id,
@@ -126,6 +129,7 @@ def validate_screenspot(val_loader, model_engine, processor, epoch, global_step,
 
             print(f"generated_texts: {generated_texts}")
             print(f"answer: {meta['bbox']}")
+            # 正常输出应类似 [0.49, 0.42]。格式错会被下面 except 捕获并记为失败。
             pred_point = ast.literal_eval(generated_texts)
 
         except Exception as e:
@@ -166,6 +170,7 @@ def validate_screenspot(val_loader, model_engine, processor, epoch, global_step,
                 pred_point = ast.literal_eval(pred_i)
                 step_result['pred_point'] = pred_point
 
+                # 只要点击点在 GT bbox 内即成功，不要求预测 bbox 或精确中心点。
                 if pointinbbox(pred_point, gt_bbox):
                     step_result["acc"] = 1
                 else:
